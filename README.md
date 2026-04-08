@@ -1,0 +1,208 @@
+---
+title: Code Review Assistant
+sdk: docker
+app_port: 7860
+---
+
+# 🔍 Code Review Assistant — OpenEnv Environment
+
+A production-ready **OpenEnv** environment where an AI agent performs multi-step
+code review on real-world Python bugs. The agent must analyze, identify, fix,
+refactor, and explain buggy code across three difficulty levels.
+
+---
+
+## 📋 Purpose
+
+This environment simulates the workflow of a senior developer reviewing pull
+requests. The agent is presented with buggy Python code and must methodically
+work through it — identifying the bug type and location, proposing a fix,
+optionally refactoring for quality, and providing a final summary.
+
+Grading is **fully deterministic**: no randomness, no LLM-based judging.
+Easy tasks use fuzzy string matching, medium tasks run actual test cases,
+and hard tasks combine test execution with code-quality heuristics.
+
+---
+
+## 🎯 Action Space
+
+| Action | Description | Required Payload |
+|---|---|---|
+| `analyze` | Read and understand the code | *(none)* |
+| `identify_bug` | Pinpoint the bug | `{bug_type, bug_location}` |
+| `fix` | Provide corrected code | `{fixed_code}` |
+| `refactor` | Optimize + add type hints | `{refactored_code, explanation}` |
+| `final_answer` | Summarize findings | `{bug_type, bug_location, summary}` |
+
+## 👁 Observation Space
+
+Each observation contains:
+
+| Field | Type | Description |
+|---|---|---|
+| `task_id` | `str` | Unique task identifier |
+| `task_description` | `str` | What the agent should do |
+| `code_snippet` | `str` | The buggy Python code |
+| `expected_behavior` | `str` | Correct behavior description |
+| `history` | `list[dict]` | Previous actions, rewards, feedback |
+
+---
+
+## 📝 Tasks (9 total)
+
+### Easy (identify bug location + type)
+| ID | Name | Bug Type |
+|---|---|---|
+| `easy_001` | off_by_one_range | Off-by-one error |
+| `easy_002` | wrong_comparison_operator | Wrong operator |
+| `easy_003` | missing_return | Missing return |
+
+### Medium (fix bug and match expected output)
+| ID | Name | Bug Type |
+|---|---|---|
+| `medium_001` | binary_search_fix | Boundary error |
+| `medium_002` | flatten_nested_list | Logic error |
+| `medium_003` | merge_sorted_arrays | Missing logic |
+
+### Hard (refactor + optimize + explain)
+| ID | Name | Bug Type |
+|---|---|---|
+| `hard_001` | memoized_fibonacci_refactor | Performance |
+| `hard_002` | lru_cache_implementation | Logic error |
+| `hard_003` | rate_limiter_refactor | Missing cleanup |
+
+---
+
+## 🏗 Project Structure
+
+```
+├── env/
+│   ├── __init__.py
+│   └── code_review_env.py      # Core environment (reset/step/state)
+├── models/
+│   ├── __init__.py
+│   └── schemas.py              # Pydantic models
+├── tasks/
+│   ├── __init__.py
+│   └── definitions.py          # 9 task definitions
+├── graders/
+│   ├── __init__.py
+│   ├── base.py                 # Abstract grader
+│   ├── easy_grader.py          # Bug identification scoring
+│   ├── medium_grader.py        # Test-case execution scoring
+│   └── hard_grader.py          # Quality + performance scoring
+├── utils/
+│   ├── __init__.py
+│   └── helpers.py              # Code exec, similarity, heuristics
+├── main.py                     # FastAPI server entry point
+├── inference.py                # Baseline agent script
+├── openenv.yaml                # OpenEnv manifest
+├── Dockerfile                  # Container build
+├── requirements.txt            # Python dependencies
+└── README.md                   # This file
+```
+
+---
+
+## 🚀 Setup & Running
+
+### Prerequisites
+
+- Python 3.11+
+- Docker (optional, for containerized runs)
+
+### Local Setup
+
+```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# Set environment variables
+export API_BASE_URL="https://api.openai.com/v1"
+export MODEL_NAME="gpt-4o-mini"
+export HF_TOKEN="your-api-key-here"
+
+# Run API server
+python main.py
+```
+
+### Docker
+
+```bash
+# Build
+docker build -t code-review-env .
+
+# Run server (validator-compatible)
+docker run --rm \
+  -p 7860:7860 \
+  -e API_BASE_URL="https://api.openai.com/v1" \
+  -e MODEL_NAME="gpt-4o-mini" \
+  -e HF_TOKEN="your-api-key-here" \
+  code-review-env
+```
+
+### Validate OpenEnv
+
+```bash
+openenv validate
+```
+
+---
+
+## 📊 Reward System
+
+### Dense Per-Step Rewards
+
+| Condition | Reward |
+|---|---|
+| Correct step toward solution | **+0.05 to +0.50** |
+| Redundant / repeated action | **+0.05** (penalty) |
+| Looping (same action twice) | **0.00** (strong penalty) |
+| Wrong action for difficulty | **+0.05** (penalty) |
+
+### Final Score
+
+The final score is the **sum of all step rewards**, capped at 1.0.
+This aligns the cumulative dense rewards with the grader's final assessment.
+
+---
+
+## 📈 Baseline Scores
+
+| Difficulty | Random Agent | GPT-4o-mini | GPT-4o |
+|---|---|---|---|
+| Easy | ~0.10 | ~0.55 | ~0.75 |
+| Medium | ~0.05 | ~0.45 | ~0.70 |
+| Hard | ~0.03 | ~0.35 | ~0.60 |
+| **Average** | **~0.06** | **~0.45** | **~0.68** |
+
+*Scores are approximate and depend on prompt engineering.*
+
+---
+
+## 🔧 Constraints
+
+- **Deterministic grading** — no randomness in scoring
+- **Max 10 steps** per task
+- **< 20 minutes** total runtime
+- **< 8 GB RAM**
+- **Real-world bugs** — no toy problems
+
+---
+
+## 📜 Output Format
+
+The inference script prints logs in this exact format:
+
+```
+[START] task=<task_name> env=code-review-assistant model=<model_name>
+[STEP] step=<n> action=<action_type> reward=<float> done=<true|false> error=<value>
+[END] success=<true|false> steps=<n> score=<float> rewards=<comma-separated-floats>
+```
+
+---
+
+## 📄 License
+
+MIT

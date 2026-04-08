@@ -1,0 +1,96 @@
+environment:
+  name: code-review-assistant
+  version: "1.0.0"
+  description: >
+    A multi-step code review environment where an AI agent analyzes,
+    identifies bugs, fixes, refactors, and explains Python code across
+    three difficulty levels (easy, medium, hard).
+
+  entry_point: inference.py
+
+  type: agent
+
+  action_space:
+    type: discrete
+    actions:
+      - analyze
+      - identify_bug
+      - fix
+      - refactor
+      - final_answer
+
+  observation_space:
+    type: dict
+    fields:
+      - name: task_id
+        type: string
+      - name: task_description
+        type: string
+      - name: code_snippet
+        type: string
+      - name: expected_behavior
+        type: string
+      - name: history
+        type: list
+
+  reward:
+    type: dense
+    range: [0.0, 1.0]
+    description: >
+      Dense per-step rewards. Correct actions receive positive rewards,
+      redundant actions receive small penalties, and looping receives
+      strong penalties. Final score aggregates step rewards.
+
+  tasks:
+    - id: easy_001
+      name: off_by_one_range
+      difficulty: easy
+    - id: easy_002
+      name: wrong_comparison_operator
+      difficulty: easy
+    - id: easy_003
+      name: missing_return
+      difficulty: easy
+    - id: medium_001
+      name: binary_search_fix
+      difficulty: medium
+    - id: medium_002
+      name: flatten_nested_list
+      difficulty: medium
+    - id: medium_003
+      name: merge_sorted_arrays
+      difficulty: medium
+    - id: hard_001
+      name: memoized_fibonacci_refactor
+      difficulty: hard
+    - id: hard_002
+      name: lru_cache_implementation
+      difficulty: hard
+    - id: hard_003
+      name: rate_limiter_refactor
+      difficulty: hard
+
+  constraints:
+    max_steps: 10
+    max_time_minutes: 20
+    max_memory_gb: 8
+
+  grading:
+    deterministic: true
+    description: >
+      Easy: bug type + location identification scored via fuzzy matching.
+      Medium: fixed code is executed against test cases; pass rate determines score.
+      Hard: correctness (tests) + performance (complexity heuristic) + 
+            code quality (type hints, similarity to optimal) + explanation depth.
+
+inference:
+  file: inference.py
+  env_vars:
+    - API_BASE_URL
+    - MODEL_NAME
+    - HF_TOKEN
+
+docker:
+  dockerfile: Dockerfile
+  build: docker build -t code-review-env .
+  run: docker run --rm -p 7860:7860 -e API_BASE_URL -e MODEL_NAME -e HF_TOKEN code-review-env
