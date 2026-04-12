@@ -1,11 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "code-review-openev"
 version = "0.1.0"
 description = "OpenEnv Code Review Environment"
-authors = [
-    { name = "Shashank Ravindra" }
+requires-python = ">=3.11"
+authors = [{ name = "Shashank Ravindra Karanam" }]
+dependencies = [
+    "openenv-core>=0.2.0",
+    "fastapi>=0.110,<1",
+    "uvicorn>=0.29,<1",
+    "pydantic>=2.0,<3",
+    "pyyaml>=6.0",
+    "openai>=2.7.2",
 ]
-dependencies = []
+[project.scripts]
+server = "server.app:main"
 
 [tool.openenv]
 entrypoint = "main:app"
