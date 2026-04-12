@@ -6,7 +6,7 @@ app_port: 7860
 
 # 🔍 Code Review Assistant — OpenEnv Environment
 
-A production-ready **OpenEnv** environment where an AI agent performs multi-step
+A production-ready **O penEnv** environment where an AI agent performs multi-step
 code review on real-world Python bugs. The agent must analyze, identify, fix,
 refactor, and explain buggy code across three difficulty levels.
 
