@@ -221,7 +221,7 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
 
         done_str = str(done).lower()
         print(
-            f"[STEP] step={step_idx} action={action.action_type} reward={reward:.2f} done={done_str} error=null",
+            f"[STEP] step={step_idx} action={action.action_type} reward={reward:.6f} done={done_str} error=null",
             flush=True,
         )
 
@@ -232,10 +232,12 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
     final_score = min(max(final_score, 0.0), 1.0)
     final_score = normalize_validator_task_score(final_score)
     success = final_score >= 0.1
-    rewards_str = ",".join([f"{r:.2f}" for r in rewards_list])
+    # Do not use :.2f for score= — values in (0,1) like 1e-4 or 0.9999 round to "0.00"/"1.00"
+    # and parsers reject exact 0.0/1.0 per hackathon task validation.
+    rewards_str = ",".join([f"{r:.6f}" for r in rewards_list])
     _ = _start_ts  # Keep timing import/use in place for strict format extensions if needed.
     print(
-        f"[END] success={str(success).lower()} steps={steps_taken} score={final_score:.2f} rewards={rewards_str}",
+        f"[END] success={str(success).lower()} steps={steps_taken} score={final_score:.6f} rewards={rewards_str}",
         flush=True,
     )
     return final_score
@@ -265,9 +267,10 @@ def main() -> None:
             scores.append(normalize_validator_task_score(0.0))
 
     avg_score = sum(scores) / len(scores) if scores else 0.0
-    print(f"\n{'='*50}")
-    print(f"Aggregate score across {len(scores)} tasks: {avg_score:.4f}")
-    print(f"{'='*50}")
+    avg_score = normalize_validator_task_score(avg_score)
+    print(f"\n{'='*50}", file=sys.stderr)
+    print(f"Aggregate score across {len(scores)} tasks: {avg_score:.6f}", file=sys.stderr)
+    print(f"{'='*50}", file=sys.stderr)
 
 
 if __name__ == "__main__":

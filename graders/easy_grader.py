@@ -7,6 +7,7 @@ from typing import Any
 
 from graders.base import BaseGrader
 from models.schemas import Action, EnvironmentState, Reward
+from utils.helpers import normalize_validator_task_score
 
 
 class EasyGrader(BaseGrader):
@@ -121,10 +122,10 @@ class EasyGrader(BaseGrader):
     def grade_final(self, state: EnvironmentState) -> float:
         """Aggregate all step rewards into a final 0-1 score."""
         if not state.action_history:
-            return 0.0
+            return normalize_validator_task_score(0.0)
         total = sum(h.get("reward", 0.0) for h in state.action_history)
         # Normalize: max theoretical = ~1.0
-        return round(min(total, 1.0), 4)
+        return normalize_validator_task_score(round(min(total, 1.0), 4))
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────

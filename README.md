@@ -201,6 +201,8 @@ The inference script prints logs in this exact format:
 [END] success=<true|false> steps=<n> score=<float> rewards=<comma-separated-floats>
 ```
 
+Use enough precision for `reward` and `score` (e.g. six decimals) so values strictly inside `(0, 1)` are not rounded to `0.00` or `1.00` in logs.
+
 ---
 
 ## 📄 License

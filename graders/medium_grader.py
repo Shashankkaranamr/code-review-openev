@@ -6,7 +6,13 @@ from typing import Any, List
 
 from graders.base import BaseGrader
 from models.schemas import Action, EnvironmentState, Reward, TestCase
-from utils.helpers import safe_exec, normalize_code, similarity_score, is_valid_python
+from utils.helpers import (
+    is_valid_python,
+    normalize_code,
+    normalize_validator_task_score,
+    safe_exec,
+    similarity_score,
+)
 
 
 class MediumGrader(BaseGrader):
@@ -150,9 +156,9 @@ class MediumGrader(BaseGrader):
 
     def grade_final(self, state: EnvironmentState) -> float:
         if not state.action_history:
-            return 0.0
+            return normalize_validator_task_score(0.0)
         total = sum(h.get("reward", 0.0) for h in state.action_history)
-        return round(min(total, 1.0), 4)
+        return normalize_validator_task_score(round(min(total, 1.0), 4))
 
 
 def _extract_func(code: str) -> str:
