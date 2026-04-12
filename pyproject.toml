@@ -1,9 +1,13 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "code-review-openev"
 version = "0.1.0"
 description = "OpenEnv Code Review Environment"
 authors = [
-    { name = "Shashank Ravindra" }
+    { name = "Shashank Ravindra Karanam" }
 ]
 dependencies = []
 
