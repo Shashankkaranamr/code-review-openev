@@ -1,0 +1,26 @@
+# Sync GitHub main → Hugging Face Space (same files the hackathon validates on the Space).
+# Setup: GitHub repo → Settings → Secrets and variables → Actions → New repository secret:
+#   Name: HF_TOKEN   Value: a Hugging Face token with write access to the Space below.
+name: Sync to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - uses: huggingface/hub-sync@v0.1.0
+        with:
+          github_repo_id: ${{ github.repository }}
+          huggingface_repo_id: ShashankRavindra/code-review-openev
+          hf_token: ${{ secrets.HF_TOKEN }}
+          repo_type: space
+          space_sdk: docker
