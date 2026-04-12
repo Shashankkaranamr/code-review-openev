@@ -90,9 +90,12 @@ def _load_dotenv_if_present() -> None:
 
 _load_dotenv_if_present()
 
-API_BASE_URL = os.environ.get("API_BASE_URL", "https://api.openai.com/v1")
-MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o-mini")
-HF_TOKEN = os.environ.get("HF_TOKEN", "")
+# Pre-submission checklist: defaults only for API_BASE_URL and MODEL_NAME; HF_TOKEN has no default.
+API_BASE_URL = os.getenv("API_BASE_URL", "https://api.openai.com/v1")
+MODEL_NAME = os.getenv("MODEL_NAME", "gpt-4o-mini")
+HF_TOKEN = os.getenv("HF_TOKEN")
+# Optional — only if you use from_docker_image(); unused in this synchronous CodeReviewEnv runner.
+LOCAL_IMAGE_NAME = os.getenv("LOCAL_IMAGE_NAME")
 
 MAX_STEPS = 10
 
@@ -107,8 +110,8 @@ def _env_truthy(name: str, default: bool = False) -> bool:
 def build_client() -> OpenAI:
     """Create an OpenAI client pointing at the configured endpoint."""
     kwargs: Dict[str, Any] = {
-        "base_url": API_BASE_URL,
-        "api_key": HF_TOKEN or "no-key",
+        "base_url": API_BASE_URL or "https://api.openai.com/v1",
+        "api_key": HF_TOKEN if HF_TOKEN is not None else "no-key",
     }
     raw_timeout = os.environ.get("INFERENCE_HTTP_TIMEOUT_SECONDS", "600").strip()
     raw_connect = os.environ.get("INFERENCE_HTTP_CONNECT_TIMEOUT_SECONDS", "30").strip()
