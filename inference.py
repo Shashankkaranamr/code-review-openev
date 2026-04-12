@@ -13,16 +13,11 @@ Optional performance / behavior toggles (defaults preserve the original single-t
     INFERENCE_HTTP_TIMEOUT_SECONDS  – total HTTP timeout for LLM calls (default 600). Set to 0 to omit (provider default).
     INFERENCE_HTTP_CONNECT_TIMEOUT_SECONDS – connect timeout (default 30).
 
-Output format (STRICT):
-    [START]
-    task: <task_name>
-
-    [STEP]
-    action: <action_type>
-    reward: <float>
-
-    [END]
-    final_score: <float>
+Output format (STRICT, stdout per task):
+    [START] task=<task_name> env=code-review-assistant model=<model_name>
+    [STEP]  step=<n> action=<action_type> reward=<float> done=<true|false> error=<null|"msg">
+    [END] success=<true|false> steps=<n> score=<float> rewards=<...>
+  (Two spaces after [STEP]; error from env last_action_error when set.)
 """
 
 from __future__ import annotations
@@ -399,6 +394,18 @@ def call_llm(
 # ── main loop ───────────────────────────────────────────────────────────────
 
 
+def _format_error_for_stdout(err: Any) -> str:
+    """Format `error=` for [STEP] lines: `null` or one double-quoted token, no newlines."""
+    if err is None:
+        return "null"
+    s = str(err).strip()
+    if not s:
+        return "null"
+    s = " ".join(s.split())
+    s = s.replace('"', "'")[:400]
+    return f'"{s}"'
+
+
 def run_task(
     client: OpenAI,
     env: CodeReviewEnv,
@@ -444,8 +451,9 @@ def run_task(
         steps_taken = step_idx
 
         done_str = str(done).lower()
+        err_disp = _format_error_for_stdout(info.get("last_action_error"))
         print(
-            f"[STEP] step={step_idx} action={action.action_type} reward={reward:.6f} done={done_str} error=null",
+            f"[STEP]  step={step_idx} action={action.action_type} reward={reward:.6f} done={done_str} error={err_disp}",
             flush=True,
             file=out,
         )

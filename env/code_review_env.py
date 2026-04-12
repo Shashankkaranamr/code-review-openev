@@ -115,6 +115,22 @@ class CodeReviewEnv:
             "step": state.step_count,
             "cumulative_reward": round(state.cumulative_reward, 4),
         }
+        # Optional: surfaced for inference stdout `error=` (sample pre-checklist).
+        fb = reward_obj.feedback or ""
+        fb_l = fb.lower()
+        if (reward_value == 0.0 and fb.strip()) or any(
+            x in fb_l
+            for x in (
+                "looping detected",
+                "syntax errors",
+                "syntax error",
+                "no fixed code",
+                "no refactored code",
+            )
+        ):
+            info["last_action_error"] = fb
+        else:
+            info["last_action_error"] = None
 
         if done:
             final_score = normalize_validator_task_score(grader.grade_final(state))
