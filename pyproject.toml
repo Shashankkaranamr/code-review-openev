@@ -1,0 +1,11 @@
+[project]
+name = "code-review-openev"
+version = "0.1.0"
+description = "OpenEnv Code Review Environment"
+authors = [
+    { name = "Your Name" }
+]
+dependencies = []
+
+[tool.openenv]
+entrypoint = "main:app"
