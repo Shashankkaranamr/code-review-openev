@@ -6,7 +6,7 @@ app_port: 7860
 
 # 🔍 Code Review Assistant — OpenEnv Environment
 
-A production-ready **O penEnv** environment where an AI agent performs multi-step
+A production-ready **OpenEnv** environment where an AI agent performs multi-step
 code review on real-world Python bugs. The agent must analyze, identify, fix,
 refactor, and explain buggy code across three difficulty levels.
 
@@ -22,6 +22,76 @@ optionally refactoring for quality, and providing a final summary.
 Grading is **fully deterministic**: no randomness, no LLM-based judging.
 Easy tasks use fuzzy string matching, medium tasks run actual test cases,
 and hard tasks combine test execution with code-quality heuristics.
+
+---
+
+## 🏁 Round 1 alignment (for judges and validators)
+
+This section maps the repo to the published Round 1 requirements so automated and human review do not have to infer details from the code alone.
+
+### OpenEnv HTTP surface
+
+The live environment exposes the usual FastAPI routes (default port **7860**):
+
+| Method | Path | Role |
+|--------|------|------|
+| `POST` | `/reset` | Start or re-sample a task; returns initial observation. |
+| `POST` | `/step` | Apply one structured `Action`; returns observation, reward, done, info. |
+| `GET` | `/state` | Serialized environment state. |
+| `GET` | `/health` | Liveness for uptime checks. |
+
+Typed request/response bodies are defined in `models/schemas.py`. Manifest and spaces metadata live in `openenv.yaml` and this file’s YAML frontmatter.
+
+### Hugging Face Spaces
+
+The competition expects a **containerized Hugging Face Space** that starts cleanly, responds to health checks, and accepts `POST /reset` (Phase 1 gate). Configure the Space per HF/OpenEnv instructions (this repo uses **`sdk: docker`** in the frontmatter above). If the round requires an **`openenv` tag** or specific Space settings, apply those on the Hugging Face side when publishing; the app itself listens on **7860** inside the container.
+
+### Tasks and graders
+
+Round 1 asks for **at least three** graded tasks with **easy → medium → hard** progression and scores in **0.0–1.0**. This environment ships **nine** tasks (three per tier) in `tasks/definitions.py`, each with a deterministic grader under `graders/`. Step rewards are shaped (dense signal, penalties for redundancy and loops); the episode score is capped at **1.0** (see Reward System below).
+
+### Baseline inference (`inference.py`)
+
+- **Location:** `inference.py` at the **repository root** (required name).
+- **Client:** `openai.OpenAI` against an OpenAI-compatible API.
+- **Environment variables (mandatory for the official script):** `API_BASE_URL`, `MODEL_NAME`, `HF_TOKEN` (used as the client API key / Bearer token). Some high-level docs mention `OPENAI_API_KEY`; **this submission follows the Round 1 mandatory names above**, not `OPENAI_API_KEY`.
+- **Stdout:** Strict **`[START]`**, **`[STEP]`**, **`[END]`** lines as in the **Output Format** section below; field names, order, and spacing matter for log parsers.
+- **Runtime limits:** Keep a full run **under ~20 minutes** and within roughly **2 vCPU** and **8 GB RAM** (see **Constraints** below).
+
+### Validation checklist
+
+1. `docker build` / `docker run` (or Space rebuild) succeeds.
+2. `openenv validate` passes on the submitted tree.
+3. Run any **organizer-provided pre-submission validation script** if supplied for the round (in addition to local checks).
+
+**Reproducibility:** Tables under **Baseline Scores** below are **illustrative** (model version, temperature, and provider behavior affect exact numbers). For comparable reruns, fix `MODEL_NAME` and provider settings and run `python inference.py` with the same env vars.
+
+### Round 1 scoring rubric (published weights)
+
+Human and agentic review use a fixed breakdown (from the Round 1 brief). Weights are for the **competition score**, not the in-env reward alone.
+
+| Criterion | Weight | What reviewers assess |
+|-----------|--------|------------------------|
+| Real-world utility | **30%** | Genuine task, depth of modeling, usefulness for training or evaluating agents. |
+| Task & grader quality | **25%** | Clear objectives, fair deterministic graders, **0.0–1.0** scores, meaningful **easy → hard** progression. |
+| Environment design | **20%** | State handling, action/observation design, reward shaping, episode boundaries. |
+| Code quality & spec compliance | **15%** | OpenEnv spec, structure, typing, docs, tests, Dockerfile/Space, baseline reruns. |
+| Creativity & novelty | **10%** | Fresh domain/mechanics, interesting reward design. |
+
+### Evaluation phases (Round 1)
+
+1. **Phase 1 — Automated validation (pass/fail):** Space deploys and responds; OpenEnv spec (`openenv.yaml`, typed models, `step` / `reset` / `state`); Dockerfile builds; baseline inference completes with scores; **≥3** tasks with graders in **0.0–1.0**.  
+2. **Phase 2 — Agentic evaluation:** Baseline and reference agents rerun across environments; variance checks.  
+3. **Phase 3 — Human review:** Top submissions reviewed for utility, creativity, and exploits.
+
+### Disqualification (Round 1)
+
+Submissions can be disqualified when, among other issues:
+
+- The environment **does not deploy** or **does not respond** to checks.
+- The work is **plagiarized** or a **trivial modification** of an existing environment.
+- Graders **always return the same score** (no meaningful discrimination).
+- There is **no baseline inference script** (or it does not run to completion as required).
 
 ---
 
@@ -200,8 +270,8 @@ This aligns the cumulative dense rewards with the grader's final assessment.
 
 - **Deterministic grading** — no randomness in scoring
 - **Max 10 steps** per task
-- **< 20 minutes** total runtime
-- **< 8 GB RAM**
+- **< 20 minutes** total runtime (inference / evaluation budget)
+- **~2 vCPU, < 8 GB RAM** (typical judge/Space sizing)
 - **Real-world bugs** — no toy problems
 
 ---
