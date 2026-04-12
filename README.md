@@ -159,6 +159,7 @@ Defaults match the original behavior (serial tasks, full prompt every step, HTTP
 | `INFERENCE_COMPACT_PROMPTS` | off | Set `1` / `true` to stop re-sending the full code block after the first user turn (code stays in chat history). |
 | `INFERENCE_HTTP_TIMEOUT_SECONDS` | `600` | Total LLM HTTP timeout (seconds). Set `0` to use the SDK default (no explicit cap). |
 | `INFERENCE_HTTP_CONNECT_TIMEOUT_SECONDS` | `30` | Connect timeout when a total timeout is set. |
+| `INFERENCE_JSON_RETRY` | on | Set `0` / `false` to skip the extra LLM turn when the reply is not parseable JSON. |
 
 **Revert to “known good” quickly:** unset the optional variables above (or remove them from the Space), then either stay on the same commit (defaults are conservative) or run `git revert <commit>` to roll back the change set entirely—usually under a minute plus your usual Space rebuild.
 

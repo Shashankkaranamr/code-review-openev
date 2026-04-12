@@ -6,6 +6,7 @@ Required environment variables:
     HF_TOKEN      – authentication token (sent as Bearer token)
 
 Optional performance / behavior toggles (defaults preserve the original single-threaded, full-prompt setup):
+    INFERENCE_JSON_RETRY            – set to 0/false to disable one extra LLM turn on unparseable JSON (default on).
     INFERENCE_PARALLEL_TASKS       – set to 1/true to run tasks in parallel (stdout replayed in task-list order).
     INFERENCE_MAX_PARALLEL_WORKERS – max threads when parallel (default 4).
     INFERENCE_COMPACT_PROMPTS      – set to 1/true to omit repeated full code block after the first user turn.
@@ -46,9 +47,17 @@ except ImportError:  # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env.code_review_env import CodeReviewEnv
-from models.schemas import Action, Observation
+from models.schemas import ACTION_TYPES, Action, Observation
 from tasks.definitions import TaskDefinition, get_all_tasks
 from utils.helpers import normalize_validator_task_score
+
+# One repair turn when the model returns non-JSON or unparseable content (default: on).
+RETRY_JSON_USER_MSG = (
+    "Your previous reply could not be parsed as a single JSON object. "
+    "Respond again with ONLY one JSON object using exactly these keys: "
+    '"action_type", "reasoning", "payload". '
+    "Use double quotes for all JSON strings. No markdown fences, no prose before or after the JSON."
+)
 
 # ── configuration ───────────────────────────────────────────────────────────
 
@@ -116,29 +125,74 @@ def build_client() -> OpenAI:
 # ── prompt engineering ──────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """\
-You are an expert AI code reviewer. You will be given a buggy code snippet and must review it step-by-step.
+You are an expert AI code reviewer. You work step-by-step against a deterministic grader.
 
-Available actions (respond with JSON):
-{
-  "action_type": "<one of: analyze, identify_bug, fix, refactor, final_answer>",
-  "reasoning": "<your detailed reasoning>",
-  "payload": { ... action-specific data ... }
-}
+## Output contract (critical)
+Respond with **only one JSON object** and **no other text**. Keys must be exactly:
+  "action_type", "reasoning", "payload"
+- Use double quotes for JSON strings.
+- Do not wrap the JSON in markdown code fences.
+- "reasoning": at most ~6 short sentences; put executable code and identifiers inside "payload", not only in reasoning.
 
-## Action guidelines:
-1. **analyze**: Examine the code. No payload needed.
-2. **identify_bug**: Set payload to {"bug_type": "...", "bug_location": "..."}.
-3. **fix**: Set payload to {"fixed_code": "...the corrected Python code..."}.
-4. **refactor**: Set payload to {"refactored_code": "...optimized code...", "explanation": "..."}.
-5. **final_answer**: Summarize findings. Set payload to {"bug_type": "...", "bug_location": "...", "summary": "..."}.
+## action_type values
+analyze | identify_bug | fix | refactor | final_answer
 
-## Rules:
-- For EASY tasks: analyze → identify_bug → final_answer
-- For MEDIUM tasks: analyze → identify_bug → fix → final_answer
-- For HARD tasks: analyze → identify_bug → fix → refactor → final_answer
-- Always provide detailed reasoning.
-- Respond with ONLY valid JSON, no markdown fences.
+## Payload shapes (must match keys exactly)
+1. analyze → payload {} (empty object).
+2. identify_bug → payload {"bug_type": "<string>", "bug_location": "<string>"} — location must name a line, function, or construct.
+3. fix → payload {"fixed_code": "<full corrected Python for the snippet>"} — must be syntactically valid, runnable Python.
+4. refactor → payload {"refactored_code": "<string>", "explanation": "<non-empty string>"}.
+5. final_answer → payload {"bug_type": "<string>", "bug_location": "<string>", "summary": "<concise string>"}.
+
+## Episode order (follow grader expectations)
+- **easy**: analyze → identify_bug → final_answer
+- **medium**: analyze → identify_bug → fix → final_answer
+- **hard**: analyze → identify_bug → fix → refactor → final_answer
+
+## Examples (synthetic — shape only)
+{"action_type":"analyze","reasoning":"I will read the control flow.","payload":{}}
+{"action_type":"identify_bug","reasoning":"The loop bound is wrong.","payload":{"bug_type":"off-by-one","bug_location":"for loop range"}}
+{"action_type":"fix","reasoning":"Use len(nums)-1 as upper bound.","payload":{"fixed_code":"def f(nums):\\n    return nums[len(nums)-1]"}}
+{"action_type":"refactor","reasoning":"Add type hints and simplify.","payload":{"refactored_code":"def f(x: int) -> int: ...","explanation":"Clarified types."}}
+{"action_type":"final_answer","reasoning":"Done.","payload":{"bug_type":"off-by-one","bug_location":"range","summary":"Fixed endpoint."}}
+
+## Strategy
+- Read environment **Previous steps** feedback; avoid repeating the same wrong action.
+- Before **fix**, ensure you identified the bug; **fixed_code** must address that bug.
+- If the last step had low reward or syntax feedback, correct the issue before advancing.
 """
+
+
+def _difficulty_checklist(difficulty: str) -> str:
+    if difficulty == "easy":
+        return (
+            "\n\n--- Episode checklist (easy) ---\n"
+            "Target path: analyze → identify_bug → final_answer.\n"
+            "Before final_answer: bug_type and bug_location must be concrete (not vague).\n"
+        )
+    if difficulty == "medium":
+        return (
+            "\n\n--- Episode checklist (medium) ---\n"
+            "Target path: analyze → identify_bug → fix → final_answer.\n"
+            "fix.fixed_code must be a complete replacement snippet that compiles.\n"
+            "Do not send final_answer until after a real fix attempt.\n"
+        )
+    return (
+        "\n\n--- Episode checklist (hard) ---\n"
+        "Target path: analyze → identify_bug → fix → refactor → final_answer.\n"
+        "refactor needs both refactored_code and explanation meeting the task brief.\n"
+        "Then close with final_answer summarizing bug, fix, and refactor rationale.\n"
+    )
+
+
+def _format_history_line(entry: Dict[str, Any], max_feedback_len: int = 220) -> str:
+    fb = str(entry.get("feedback", ""))
+    if len(fb) > max_feedback_len:
+        fb = fb[: max_feedback_len - 3] + "..."
+    return (
+        f"  Step {entry.get('step')}: {entry.get('action_type')} → "
+        f"reward={float(entry.get('reward', 0)):.4f} — {fb}\n"
+    )
 
 
 def build_user_message(
@@ -150,12 +204,11 @@ def build_user_message(
     """Format the observation into a user message for the LLM."""
     history_str = ""
     if obs.history:
-        history_str = "\n\nPrevious steps:\n"
+        history_str = "\n\nPrevious steps (read feedback — adjust before repeating):\n"
         for h in obs.history:
-            history_str += (
-                f"  Step {h['step']}: {h['action_type']} → reward={h['reward']:.4f} "
-                f"({h['feedback']})\n"
-            )
+            history_str += _format_history_line(h)
+
+    checklist = _difficulty_checklist(difficulty)
 
     if not compact_context:
         return (
@@ -164,59 +217,156 @@ def build_user_message(
             f"Description: {obs.task_description}\n\n"
             f"Code:\n```python\n{obs.code_snippet}```\n\n"
             f"Expected behavior: {obs.expected_behavior}"
-            f"{history_str}\n\n"
-            f"Respond with your next action as JSON."
+            f"{history_str}"
+            f"{checklist}\n"
+            "Respond with your next action as a single JSON object only."
         )
 
-    # Same semantics: model still has full code in the first user message in the thread.
     return (
         f"Task ID: {obs.task_id}\n"
         f"Difficulty: {difficulty}\n"
         f"Task description (reminder): {obs.task_description}\n"
         "Use the same Python code and expected behavior from the first user message in this conversation.\n"
-        f"{history_str}\n\n"
-        "Respond with your next action as JSON."
+        f"{history_str}"
+        f"{checklist}\n"
+        "Respond with your next action as a single JSON object only."
     )
+
+
+def _strip_code_fences(text: str) -> str:
+    t = text.strip()
+    if not t.startswith("```"):
+        return t
+    lines = t.splitlines()
+    out: List[str] = []
+    for line in lines:
+        if line.strip().startswith("```"):
+            continue
+        out.append(line)
+    return "\n".join(out).strip()
+
+
+def extract_first_json_dict(text: str) -> Dict[str, Any] | None:
+    """Return the first top-level JSON object in *text*, or None."""
+    text = _strip_code_fences(text)
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch != "{":
+            continue
+        try:
+            obj, _end = decoder.raw_decode(text, i)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
 
 
 def parse_action(response_text: str) -> Action:
     """Parse the LLM response into an Action object."""
-    text = response_text.strip()
+    data = extract_first_json_dict(response_text or "")
+    if data is None:
+        return Action(
+            action_type="final_answer",
+            reasoning="Failed to parse LLM response.",
+            payload={"summary": (response_text or "")[:2000]},
+        )
 
-    # Strip markdown code fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        lines = [l for l in lines if not l.strip().startswith("```")]
-        text = "\n".join(lines)
+    raw_type = data.get("action_type", "final_answer")
+    if not isinstance(raw_type, str) or raw_type not in ACTION_TYPES:
+        return Action(
+            action_type="analyze",
+            reasoning=(
+                f"(Parse repair) Invalid action_type {raw_type!r}; "
+                "defaulting to analyze. Reply next with a valid action_type."
+            )[:8000],
+            payload={},
+        )
 
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        # Try to find JSON in the response
-        start = text.find("{")
-        end = text.rfind("}") + 1
-        if start != -1 and end > start:
-            try:
-                data = json.loads(text[start:end])
-            except json.JSONDecodeError:
-                # Fallback: return a final_answer to avoid infinite loops
-                return Action(
-                    action_type="final_answer",
-                    reasoning="Failed to parse LLM response.",
-                    payload={"summary": text},
-                )
-        else:
-            return Action(
-                action_type="final_answer",
-                reasoning="Failed to parse LLM response.",
-                payload={"summary": text},
-            )
+    pl = data.get("payload")
+    if pl is None:
+        pl = {}
+    elif not isinstance(pl, dict):
+        pl = {"_non_object_payload": str(pl)}
+
+    reasoning = data.get("reasoning", "")
+    if not isinstance(reasoning, str):
+        reasoning = str(reasoning)
 
     return Action(
-        action_type=data.get("action_type", "final_answer"),
-        reasoning=data.get("reasoning", ""),
-        payload=data.get("payload", {}),
+        action_type=raw_type,  # type: ignore[arg-type]
+        reasoning=reasoning[:8000],
+        payload=pl,
     )
+
+
+def validate_and_repair_action(action: Action, difficulty: str) -> Action:
+    """Ensure payloads are usable before env.step (graders penalize empty fields)."""
+    at = action.action_type
+    pl = dict(action.payload)
+    rv = (action.reasoning or "").strip()
+
+    if at == "fix":
+        code = pl.get("fixed_code")
+        if not isinstance(code, str) or not code.strip():
+            return Action(
+                action_type="analyze",
+                reasoning=(
+                    (rv + " [Repair: fix requires non-empty string payload.fixed_code.]").strip()
+                )[:8000],
+                payload={},
+            )
+
+    if at == "refactor":
+        rc = pl.get("refactored_code")
+        ex = pl.get("explanation", "")
+        if not isinstance(rc, str) or not rc.strip():
+            return Action(
+                action_type="analyze",
+                reasoning=(
+                    (rv + " [Repair: refactor requires non-empty refactored_code.]").strip()
+                )[:8000],
+                payload={},
+            )
+        if not isinstance(ex, str) or not ex.strip():
+            return Action(
+                action_type="analyze",
+                reasoning=(
+                    (rv + " [Repair: refactor requires non-empty explanation.]").strip()
+                )[:8000],
+                payload={},
+            )
+
+    if at == "identify_bug":
+        bt = pl.get("bug_type", "")
+        bl = pl.get("bug_location", "")
+        if not isinstance(bt, str):
+            bt = str(bt)
+        if not isinstance(bl, str):
+            bl = str(bl)
+        if not bt.strip():
+            bt = "unspecified"
+        if not bl.strip():
+            bl = "unspecified"
+        return Action(action_type=at, reasoning=rv[:8000], payload={**pl, "bug_type": bt, "bug_location": bl})
+
+    if at == "final_answer":
+        summ = pl.get("summary", "")
+        if not isinstance(summ, str) or not summ.strip():
+            summ = rv[:1200] if rv else "No summary provided."
+        bt = pl.get("bug_type", "unspecified")
+        bl = pl.get("bug_location", "unspecified")
+        if not isinstance(bt, str) or not bt.strip():
+            bt = "unspecified"
+        if not isinstance(bl, str) or not bl.strip():
+            bl = "unspecified"
+        return Action(
+            action_type=at,
+            reasoning=rv[:8000],
+            payload={**pl, "bug_type": bt, "bug_location": bl, "summary": summ},
+        )
+
+    return Action(action_type=at, reasoning=rv[:8000], payload=pl)
 
 
 def call_llm(
@@ -276,9 +426,16 @@ def run_task(
         messages.append({"role": "user", "content": user_msg})
 
         response_text = call_llm(client, messages)
-        messages.append({"role": "assistant", "content": response_text})
+        json_ok = extract_first_json_dict(response_text) is not None
+        if not json_ok and _env_truthy("INFERENCE_JSON_RETRY", default=True):
+            messages.append({"role": "assistant", "content": response_text})
+            messages.append({"role": "user", "content": RETRY_JSON_USER_MSG})
+            response_text = call_llm(client, messages)
+            messages.append({"role": "assistant", "content": response_text})
+        else:
+            messages.append({"role": "assistant", "content": response_text})
 
-        action = parse_action(response_text)
+        action = validate_and_repair_action(parse_action(response_text), difficulty)
         obs, reward, done, info = env.step(action)
         rewards_list.append(reward)
         steps_taken = step_idx
