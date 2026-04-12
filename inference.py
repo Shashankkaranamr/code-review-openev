@@ -5,6 +5,13 @@ Required environment variables:
     MODEL_NAME    – model identifier (e.g. deepseek-coder)
     HF_TOKEN      – authentication token (sent as Bearer token)
 
+Optional performance / behavior toggles (defaults preserve the original single-threaded, full-prompt setup):
+    INFERENCE_PARALLEL_TASKS       – set to 1/true to run tasks in parallel (stdout replayed in task-list order).
+    INFERENCE_MAX_PARALLEL_WORKERS – max threads when parallel (default 4).
+    INFERENCE_COMPACT_PROMPTS      – set to 1/true to omit repeated full code block after the first user turn.
+    INFERENCE_HTTP_TIMEOUT_SECONDS  – total HTTP timeout for LLM calls (default 600). Set to 0 to omit (provider default).
+    INFERENCE_HTTP_CONNECT_TIMEOUT_SECONDS – connect timeout (default 30).
+
 Output format (STRICT):
     [START]
     task: <task_name>
@@ -19,24 +26,33 @@ Output format (STRICT):
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 import time
 import traceback
-from typing import Any, Dict, List
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, TextIO
 
 from openai import OpenAI
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover
+    httpx = None  # type: ignore
 
 # ── project imports ─────────────────────────────────────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env.code_review_env import CodeReviewEnv
 from models.schemas import Action, Observation
-from tasks.definitions import get_all_tasks
+from tasks.definitions import TaskDefinition, get_all_tasks
 from utils.helpers import normalize_validator_task_score
 
 # ── configuration ───────────────────────────────────────────────────────────
+
+
 def _load_dotenv_if_present() -> None:
     """Load simple KEY=VALUE pairs from .env into process env if missing."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -72,12 +88,29 @@ HF_TOKEN = os.environ.get("HF_TOKEN", "")
 MAX_STEPS = 10
 
 
+def _env_truthy(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def build_client() -> OpenAI:
     """Create an OpenAI client pointing at the configured endpoint."""
-    return OpenAI(
-        base_url=API_BASE_URL,
-        api_key=HF_TOKEN or "no-key",
-    )
+    kwargs: Dict[str, Any] = {
+        "base_url": API_BASE_URL,
+        "api_key": HF_TOKEN or "no-key",
+    }
+    raw_timeout = os.environ.get("INFERENCE_HTTP_TIMEOUT_SECONDS", "600").strip()
+    raw_connect = os.environ.get("INFERENCE_HTTP_CONNECT_TIMEOUT_SECONDS", "30").strip()
+    if raw_timeout and raw_timeout != "0":
+        total = float(raw_timeout)
+        connect = float(raw_connect) if raw_connect else 30.0
+        if httpx is not None:
+            kwargs["timeout"] = httpx.Timeout(total, connect=connect)
+        else:
+            kwargs["timeout"] = total
+    return OpenAI(**kwargs)
 
 
 # ── prompt engineering ──────────────────────────────────────────────────────
@@ -108,7 +141,12 @@ Available actions (respond with JSON):
 """
 
 
-def build_user_message(obs: Observation, difficulty: str) -> str:
+def build_user_message(
+    obs: Observation,
+    difficulty: str,
+    *,
+    compact_context: bool = False,
+) -> str:
     """Format the observation into a user message for the LLM."""
     history_str = ""
     if obs.history:
@@ -119,14 +157,25 @@ def build_user_message(obs: Observation, difficulty: str) -> str:
                 f"({h['feedback']})\n"
             )
 
+    if not compact_context:
+        return (
+            f"Task ID: {obs.task_id}\n"
+            f"Difficulty: {difficulty}\n"
+            f"Description: {obs.task_description}\n\n"
+            f"Code:\n```python\n{obs.code_snippet}```\n\n"
+            f"Expected behavior: {obs.expected_behavior}"
+            f"{history_str}\n\n"
+            f"Respond with your next action as JSON."
+        )
+
+    # Same semantics: model still has full code in the first user message in the thread.
     return (
         f"Task ID: {obs.task_id}\n"
         f"Difficulty: {difficulty}\n"
-        f"Description: {obs.task_description}\n\n"
-        f"Code:\n```python\n{obs.code_snippet}```\n\n"
-        f"Expected behavior: {obs.expected_behavior}"
+        f"Task description (reminder): {obs.task_description}\n"
+        "Use the same Python code and expected behavior from the first user message in this conversation.\n"
         f"{history_str}\n\n"
-        f"Respond with your next action as JSON."
+        "Respond with your next action as JSON."
     )
 
 
@@ -196,9 +245,23 @@ def call_llm(
 
 # ── main loop ───────────────────────────────────────────────────────────────
 
-def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, difficulty: str) -> float:
-    """Run a single task and return the final score."""
-    print(f"[START] task={task_name} env=code-review-assistant model={MODEL_NAME}", flush=True)
+
+def run_task(
+    client: OpenAI,
+    env: CodeReviewEnv,
+    task_id: str,
+    task_name: str,
+    difficulty: str,
+    *,
+    out: TextIO = sys.stdout,
+    compact_prompts: bool = False,
+) -> float:
+    """Run a single task and return the final score. Log lines go to *out* (e.g. StringIO when parallel)."""
+    print(
+        f"[START] task={task_name} env=code-review-assistant model={MODEL_NAME}",
+        flush=True,
+        file=out,
+    )
 
     obs = env.reset(task_id)
     messages: List[Dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -208,7 +271,8 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
     _start_ts = time.time()
 
     for step_idx in range(1, MAX_STEPS + 1):
-        user_msg = build_user_message(obs, difficulty)
+        compact_ctx = compact_prompts and len(messages) > 1
+        user_msg = build_user_message(obs, difficulty, compact_context=compact_ctx)
         messages.append({"role": "user", "content": user_msg})
 
         response_text = call_llm(client, messages)
@@ -223,6 +287,7 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
         print(
             f"[STEP] step={step_idx} action={action.action_type} reward={reward:.6f} done={done_str} error=null",
             flush=True,
+            file=out,
         )
 
         if done:
@@ -239,32 +304,84 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
     print(
         f"[END] success={str(success).lower()} steps={steps_taken} score={final_score:.6f} rewards={rewards_str}",
         flush=True,
+        file=out,
     )
     return final_score
 
 
+def _parallel_workers(n_tasks: int) -> int:
+    cap = int(os.environ.get("INFERENCE_MAX_PARALLEL_WORKERS", "4"))
+    cap = max(1, cap)
+    return min(n_tasks, cap) if n_tasks else 1
+
+
+def _run_one_task_parallel(
+    task_index: int,
+    task_def: TaskDefinition,
+    compact_prompts: bool,
+) -> tuple[int, float, str]:
+    """Isolated client/env per task; captured stdout for ordered replay."""
+    buf = io.StringIO()
+    try:
+        client = build_client()
+        env = CodeReviewEnv(max_steps=MAX_STEPS)
+        score = run_task(
+            client,
+            env,
+            task_def.task_id,
+            task_def.task_name,
+            task_def.difficulty.value,
+            out=buf,
+            compact_prompts=compact_prompts,
+        )
+        return task_index, score, buf.getvalue()
+    except Exception as e:
+        print(f"Error on task {task_def.task_id}: {e}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        return task_index, normalize_validator_task_score(0.0), buf.getvalue()
+
+
 def main() -> None:
     """Entry point – run all tasks and report aggregate score."""
-    client = build_client()
-    env = CodeReviewEnv(max_steps=MAX_STEPS)
-
     all_tasks = get_all_tasks()
     scores: List[float] = []
+    compact = _env_truthy("INFERENCE_COMPACT_PROMPTS", default=False)
+    parallel = _env_truthy("INFERENCE_PARALLEL_TASKS", default=False)
 
-    for task_def in all_tasks:
-        try:
-            score = run_task(
-                client,
-                env,
-                task_def.task_id,
-                task_def.task_name,
-                task_def.difficulty.value,
-            )
+    if parallel and len(all_tasks) > 1:
+        workers = _parallel_workers(len(all_tasks))
+        results: List[tuple[int, float, str]] = []
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = [
+                ex.submit(_run_one_task_parallel, i, td, compact)
+                for i, td in enumerate(all_tasks)
+            ]
+            for fut in as_completed(futures):
+                results.append(fut.result())
+        results.sort(key=lambda x: x[0])
+        for _i, score, text in results:
+            sys.stdout.write(text)
             scores.append(score)
-        except Exception as e:
-            print(f"Error on task {task_def.task_id}: {e}", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
-            scores.append(normalize_validator_task_score(0.0))
+        sys.stdout.flush()
+    else:
+        client = build_client()
+        env = CodeReviewEnv(max_steps=MAX_STEPS)
+        for task_def in all_tasks:
+            try:
+                score = run_task(
+                    client,
+                    env,
+                    task_def.task_id,
+                    task_def.task_name,
+                    task_def.difficulty.value,
+                    out=sys.stdout,
+                    compact_prompts=compact,
+                )
+                scores.append(score)
+            except Exception as e:
+                print(f"Error on task {task_def.task_id}: {e}", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
+                scores.append(normalize_validator_task_score(0.0))
 
     avg_score = sum(scores) / len(scores) if scores else 0.0
     avg_score = normalize_validator_task_score(avg_score)

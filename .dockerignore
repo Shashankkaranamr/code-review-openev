@@ -9,3 +9,9 @@ test_*.py
 dist/
 build/
 .env
+
+# CI / editor / docs — not needed inside the API image (smaller build context)
+.github/
+.cursor/
+*.md
+uv.lock
