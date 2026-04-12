@@ -203,6 +203,6 @@ The inference script prints logs in this exact format:
 
 ---
 
-## 📄 License
+## 📄 License.
 
 MIT
