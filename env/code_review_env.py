@@ -18,6 +18,7 @@ from graders.medium_grader import MediumGrader
 from graders.hard_grader import HardGrader
 from graders.base import BaseGrader
 from tasks.definitions import get_task, get_all_tasks
+from utils.helpers import normalize_validator_task_score
 
 
 class CodeReviewEnv:
@@ -116,7 +117,7 @@ class CodeReviewEnv:
         }
 
         if done:
-            final_score = grader.grade_final(state)
+            final_score = normalize_validator_task_score(grader.grade_final(state))
             info["final_score"] = final_score
 
         obs = self._make_observation()

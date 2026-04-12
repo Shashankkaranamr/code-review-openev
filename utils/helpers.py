@@ -133,3 +133,19 @@ def complexity_heuristic(code: str) -> int:
                 score += 1
                 break
     return score
+
+
+# Hackathon / evaluator: per-task scores must lie strictly in (0, 1), not 0.0 or 1.0.
+_VALIDATOR_TASK_SCORE_EPS = 1e-4
+
+
+def normalize_validator_task_score(score: float) -> float:
+    """Map a score in [0, 1] to (0, 1) for validators that reject exact endpoints."""
+    s = float(score)
+    lo = _VALIDATOR_TASK_SCORE_EPS
+    hi = 1.0 - _VALIDATOR_TASK_SCORE_EPS
+    if s <= 0.0:
+        return lo
+    if s >= 1.0:
+        return hi
+    return s

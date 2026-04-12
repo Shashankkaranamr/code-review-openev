@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from env.code_review_env import CodeReviewEnv
 from models.schemas import Action, Observation
 from tasks.definitions import get_all_tasks
+from utils.helpers import normalize_validator_task_score
 
 # ── configuration ───────────────────────────────────────────────────────────
 def _load_dotenv_if_present() -> None:
@@ -229,6 +230,7 @@ def run_task(client: OpenAI, env: CodeReviewEnv, task_id: str, task_name: str, d
 
     final_score = sum(rewards_list)
     final_score = min(max(final_score, 0.0), 1.0)
+    final_score = normalize_validator_task_score(final_score)
     success = final_score >= 0.1
     rewards_str = ",".join([f"{r:.2f}" for r in rewards_list])
     _ = _start_ts  # Keep timing import/use in place for strict format extensions if needed.
@@ -260,7 +262,7 @@ def main() -> None:
         except Exception as e:
             print(f"Error on task {task_def.task_id}: {e}", file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
-            scores.append(0.0)
+            scores.append(normalize_validator_task_score(0.0))
 
     avg_score = sum(scores) / len(scores) if scores else 0.0
     print(f"\n{'='*50}")
